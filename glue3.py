@@ -28,10 +28,26 @@ data = [
 
 invoices_df = spark.createDataFrame(data, schema)
 
-# Calculate total invoice amount across line items
+# Validate schema: item_amounts must be ArrayType(DoubleType()) before transformation
+actual_item_amounts_type = dict(invoices_df.dtypes).get("item_amounts")
+if actual_item_amounts_type != "array<double>":
+    raise ValueError(
+        f"Schema validation failed: expected item_amounts to be array<double>, "
+        f"got {actual_item_amounts_type}. Aborting job to prevent silent type-mismatch."
+    )
+
+# Calculate total invoice amount across line items.
+# F.sum() is a cross-row aggregate and cannot operate on ARRAY<DOUBLE>.
+# F.aggregate() performs a per-row intra-array reduction, producing a scalar
+# DoubleType result per row — the correct operation for withColumn().
+# Null elements within the array are filtered out first for null safety.
 processed_invoices = invoices_df.withColumn(
     "total_invoice_amount",
-    F.sum(F.col("item_amounts"))
+    F.aggregate(
+        F.filter(F.col("item_amounts"), lambda x: x.isNotNull()),
+        F.lit(0.0).cast(DoubleType()),
+        lambda acc, x: acc + x
+    )
 )
 
 # Process invoice dataset
